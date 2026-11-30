@@ -1702,3 +1702,69 @@ def test_fall_alert_ack_endpoints_are_rate_limited(client: TestClient) -> None:
     assert "Retry-After" in res_ack_blocked.headers
 
 
+def test_smtp_transient_failure_retries_and_succeeds(
+    monkeypatch, client: TestClient, db_session: Session, patient_user: User, test_settings
+) -> None:
+    """Transient SMTP errors are retried with exponential backoff before succeeding."""
+    from app.services import fall_alert_notifier
+
+    headers = _auth_headers(patient_user)
+    client.post(
+        "/api/v1/users/me/alert-contacts",
+        headers=headers,
+        json={"first_name": "Retry", "last_name": "Contact", "email": "retry@example.com"},
+    )
+
+    sleep_calls: list[float] = []
+    monkeypatch.setattr(fall_alert_notifier.time, "sleep", lambda sec: sleep_calls.append(sec))
+
+    attempts = 0
+
+    class FlakyEmailChannel:
+        def send_fall_alert_email(self, **kwargs) -> None:
+            nonlocal attempts
+            attempts += 1
+            if attempts < 3:
+                raise ConnectionResetError("Temporary SMTP glitch")
+
+    t0 = datetime.now(UTC)
+    t0_ms = int(t0.timestamp() * 1000)
+    ingest_fall_alert_event(
+        db_session,
+        FallAlertIngestPayload(
+            user_id=patient_user.id,
+            event_id="evt-smtp-retry-ok",
+            action="DETECTED",
+            device_id="HK-1",
+            event_type="fall_forward",
+            confidence=0.92,
+            detected_at=t0_ms,
+            delivery="live",
+            sent_at=t0_ms,
+        ),
+        email_channel=FlakyEmailChannel(),
+        iot_publisher=client.iot_publisher,
+        config=test_settings,
+        now_utc=t0,
+    )
+
+    process_due_fall_alerts(
+        db_session,
+        now_utc=t0 + timedelta(seconds=61),
+        email_channel=FlakyEmailChannel(),
+        iot_publisher=client.iot_publisher,
+        config=test_settings,
+    )
+
+    assert attempts == 3
+    assert sleep_calls == [0.5, 1.0]
+
+    alert = db_session.query(FallAlert).filter_by(event_id="evt-smtp-retry-ok").one()
+    assert alert.state == FallAlertState.ESCALATING.value
+    assert alert.current_contact_rank == 1
+
+    notif = db_session.query(FallAlertNotification).filter_by(alert_id=alert.id).one()
+    assert notif.status == FallAlertNotificationStatus.SENT.value
+
+
+

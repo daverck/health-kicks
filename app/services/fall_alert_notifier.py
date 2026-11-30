@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -33,6 +35,39 @@ from app.services.fall_alert_tokens import (
 )
 
 logger = logging.getLogger("healthkicks.fall_alert.notifier")
+
+SMTP_MAX_RETRIES = 2
+SMTP_RETRY_BASE_BACKOFF_SEC = 0.5
+
+
+def _dispatch_email_with_retry(
+    send_fn: Callable[[], None],
+    *,
+    max_retries: int = SMTP_MAX_RETRIES,
+    base_backoff_sec: float = SMTP_RETRY_BASE_BACKOFF_SEC,
+    sleep_fn: Callable[[float], None] | None = None,
+) -> None:
+    """Invoke send_fn with short exponential backoff on transient failures."""
+    wait = sleep_fn or time.sleep
+    last_exc: Exception | None = None
+    for attempt in range(max_retries + 1):
+        try:
+            send_fn()
+            return
+        except Exception as exc:
+            last_exc = exc
+            if attempt < max_retries:
+                delay = base_backoff_sec * (2**attempt)
+                logger.warning(
+                    "Transient SMTP error (attempt %d/%d), retrying in %.2fs: %s",
+                    attempt + 1,
+                    max_retries + 1,
+                    delay,
+                    exc,
+                )
+                wait(delay)
+    if last_exc is not None:
+        raise last_exc
 
 
 def send_contact_email_notification(
@@ -66,21 +101,23 @@ def send_contact_email_notification(
     email_ack_url = build_ack_url(alert.id, email_notif.id, config=cfg)
     email_sent = False
     try:
-        email_channel.send_fall_alert_email(
-            recipient_email=contact_entry["email"],
-            contact_first_name=contact_entry["first_name"],
-            contact_last_name=contact_entry["last_name"],
-            patient_name=patient_name,
-            device_id=alert.device_id,
-            event_type=alert.event_type,
-            confidence_score=alert.confidence_score,
-            detected_at_utc=_ensure_utc(alert.detected_at_utc) or now_utc,
-            rank=next_rank,
-            total_contacts=total_contacts,
-            ack_url=email_ack_url,
-            lat=alert.lat,
-            lon=alert.lon,
-            accuracy_m=alert.accuracy_m,
+        _dispatch_email_with_retry(
+            lambda: email_channel.send_fall_alert_email(
+                recipient_email=contact_entry["email"],
+                contact_first_name=contact_entry["first_name"],
+                contact_last_name=contact_entry["last_name"],
+                patient_name=patient_name,
+                device_id=alert.device_id,
+                event_type=alert.event_type,
+                confidence_score=alert.confidence_score,
+                detected_at_utc=_ensure_utc(alert.detected_at_utc) or now_utc,
+                rank=next_rank,
+                total_contacts=total_contacts,
+                ack_url=email_ack_url,
+                lat=alert.lat,
+                lon=alert.lon,
+                accuracy_m=alert.accuracy_m,
+            )
         )
         email_notif.status = FallAlertNotificationStatus.SENT.value
         email_notif.sent_at_utc = now_utc
