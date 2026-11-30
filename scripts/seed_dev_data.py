@@ -23,9 +23,18 @@ from app.core.pseudonymization import get_subject_pseudonym
 from app.db.database import build_engine
 from app.db.models import (
     ActivityEvent,
+    AlertContact,
+    DailyActivityStep,
     Device,
     DeviceOwnership,
     DeviceStatus,
+    FallAlert,
+    FallAlertCancelReason,
+    FallAlertDelivery,
+    FallAlertNotification,
+    FallAlertNotificationStatus,
+    FallAlertState,
+    HourlyActivityStep,
     StudioSession,
     User,
     UserRole,
@@ -279,6 +288,276 @@ def _seed_studio_sessions(db: Session, users_by_email: dict[str, User]) -> list[
     return seeded
 
 
+def _seed_alert_contacts(db: Session, admin: User) -> list[AlertContact]:
+    """Create priority-ordered emergency contacts for the dev admin user idempotently."""
+    contact_specs = [
+        {
+            "first_name": "Marie",
+            "last_name": "Serck",
+            "email": "marie.serck@example.com",
+            "phone": "+33612345678",
+            "priority": 1,
+        },
+        {
+            "first_name": "Alex",
+            "last_name": "Martin",
+            "email": "alex.martin@healthkicks.eu",
+            "phone": "+33623456789",
+            "priority": 2,
+        },
+        {
+            "first_name": "Claire",
+            "last_name": "Dupont",
+            "email": "claire.dupont@example.com",
+            "phone": None,
+            "priority": 3,
+        },
+    ]
+
+    contacts: list[AlertContact] = []
+    for spec in contact_specs:
+        existing = (
+            db.query(AlertContact)
+            .filter_by(user_id=admin.id, email=spec["email"])
+            .one_or_none()
+        )
+        if existing is None:
+            existing = AlertContact(
+                uuid=uuid.uuid5(SEED_NAMESPACE, f"contact:{admin.email}:{spec['email']}"),
+                user_id=admin.id,
+                first_name=spec["first_name"],
+                last_name=spec["last_name"],
+                email=spec["email"],
+                phone=spec["phone"],
+                priority=spec["priority"],
+            )
+            db.add(existing)
+            db.flush()
+            logger.info("Created alert contact %s (priority=%d)", spec["email"], spec["priority"])
+        contacts.append(existing)
+    return contacts
+
+
+def _seed_fall_alerts(db: Session, admin: User, contacts: list[AlertContact]) -> None:
+    """Create sample fall alerts and notification audit logs idempotently."""
+    now = datetime.now(UTC)
+    primary = contacts[0]
+    secondary = contacts[1]
+
+    alert_specs: list[dict[str, Any]] = [
+        {
+            "event_id": "dev-fall-001",
+            "device_id": "hk-device-0001",
+            "event_type": "fall_forward",
+            "confidence_score": 0.94,
+            "delivery": FallAlertDelivery.live.value,
+            "state": FallAlertState.ACKNOWLEDGED.value,
+            "lat": 48.8566,
+            "lon": 2.3522,
+            "accuracy_m": 12.5,
+            "hours_ago": 3,
+            "current_contact_rank": 1,
+            "ack_contact": primary,
+            "notifications": [
+                (1, "email", primary, FallAlertNotificationStatus.ACKNOWLEDGED.value),
+                (1, "sms", primary, FallAlertNotificationStatus.SENT.value),
+            ],
+        },
+        {
+            "event_id": "dev-fall-002",
+            "device_id": "hk-device-0001",
+            "event_type": "fall_backward",
+            "confidence_score": 0.89,
+            "delivery": FallAlertDelivery.live.value,
+            "state": FallAlertState.ESCALATING.value,
+            "lat": 48.8584,
+            "lon": 2.2945,
+            "accuracy_m": 18.0,
+            "hours_ago": 1,
+            "current_contact_rank": 1,
+            "ack_contact": None,
+            "notifications": [
+                (1, "email", primary, FallAlertNotificationStatus.SENT.value),
+            ],
+        },
+        {
+            "event_id": "dev-fall-003",
+            "device_id": "hk-device-0002",
+            "event_type": "fall_lateral",
+            "confidence_score": 0.82,
+            "delivery": FallAlertDelivery.live.value,
+            "state": FallAlertState.CANCELLED.value,
+            "cancel_reason": FallAlertCancelReason.fall_recovery.value,
+            "lat": 48.8606,
+            "lon": 2.3376,
+            "accuracy_m": 9.0,
+            "hours_ago": 18,
+            "current_contact_rank": 0,
+            "ack_contact": None,
+            "notifications": [],
+        },
+        {
+            "event_id": "dev-fall-004",
+            "device_id": "hk-device-0001",
+            "event_type": "fall_forward",
+            "confidence_score": 0.91,
+            "delivery": FallAlertDelivery.replayed.value,
+            "state": FallAlertState.EXHAUSTED.value,
+            "lat": 48.8530,
+            "lon": 2.3499,
+            "accuracy_m": 22.0,
+            "hours_ago": 42,
+            "current_contact_rank": 2,
+            "ack_contact": None,
+            "notifications": [
+                (1, "email", primary, FallAlertNotificationStatus.SENT.value),
+                (2, "email", secondary, FallAlertNotificationStatus.SENT.value),
+            ],
+        },
+    ]
+
+    for spec in alert_specs:
+        existing = db.query(FallAlert).filter_by(event_id=spec["event_id"]).one_or_none()
+        if existing is not None:
+            continue
+
+        detected_at = now - timedelta(hours=spec["hours_ago"])
+        ack_contact = spec["ack_contact"]
+        is_closed = spec["state"] in (
+            FallAlertState.ACKNOWLEDGED.value,
+            FallAlertState.CANCELLED.value,
+            FallAlertState.EXHAUSTED.value,
+        )
+        alert = FallAlert(
+            uuid=uuid.uuid5(SEED_NAMESPACE, f"fall:{spec['event_id']}"),
+            event_id=spec["event_id"],
+            user_id=admin.id,
+            device_id=spec["device_id"],
+            event_type=spec["event_type"],
+            confidence_score=spec["confidence_score"],
+            delivery=spec["delivery"],
+            state=spec["state"],
+            cancel_reason=spec.get("cancel_reason"),
+            lat=spec["lat"],
+            lon=spec["lon"],
+            accuracy_m=spec["accuracy_m"],
+            location_captured_at_utc=detected_at,
+            current_contact_rank=spec["current_contact_rank"],
+            acknowledged_by_first_name=ack_contact.first_name if ack_contact else None,
+            acknowledged_by_last_name=ack_contact.last_name if ack_contact else None,
+            acknowledged_by_contact_id=ack_contact.id if ack_contact else None,
+            detected_at_utc=detected_at,
+            escalation_started_at_utc=detected_at + timedelta(seconds=60)
+            if spec["notifications"]
+            else None,
+            closed_at_utc=detected_at + timedelta(minutes=3) if is_closed else None,
+        )
+        db.add(alert)
+        db.flush()
+
+        for rank, channel, contact, notif_status in spec["notifications"]:
+            sent_at = detected_at + timedelta(minutes=rank)
+            db.add(
+                FallAlertNotification(
+                    alert_id=alert.id,
+                    rank=rank,
+                    channel=channel,
+                    contact_id=contact.id,
+                    contact_first_name=contact.first_name,
+                    contact_last_name=contact.last_name,
+                    contact_email=contact.email,
+                    contact_phone=contact.phone,
+                    status=notif_status,
+                    sent_at_utc=sent_at,
+                    acknowledged_at_utc=sent_at + timedelta(seconds=30)
+                    if notif_status == FallAlertNotificationStatus.ACKNOWLEDGED.value
+                    else None,
+                )
+            )
+        logger.info("Created fall alert %s (state=%s)", spec["event_id"], spec["state"])
+
+
+def _seed_steps_history(db: Session, admin: User) -> None:
+    """Create 7 days of daily steps and hourly breakdown for hk-device-0001 idempotently."""
+    today = datetime.now(UTC).date()
+    device_id = "hk-device-0001"
+    daily_patterns = [
+        {"walk": 4820, "run": 1650, "stairs_up": 320, "stairs_down": 280, "jump": 45},
+        {"walk": 6150, "run": 2100, "stairs_up": 410, "stairs_down": 370, "jump": 60},
+        {"walk": 3900, "run": 0, "stairs_up": 210, "stairs_down": 195, "jump": 0},
+        {"walk": 7420, "run": 2850, "stairs_up": 520, "stairs_down": 480, "jump": 90},
+        {"walk": 5310, "run": 1200, "stairs_up": 290, "stairs_down": 260, "jump": 30},
+        {"walk": 8240, "run": 3100, "stairs_up": 610, "stairs_down": 550, "jump": 110},
+        {"walk": 4450, "run": 950, "stairs_up": 240, "stairs_down": 215, "jump": 20},
+    ]
+
+    daily_created = 0
+    for day_offset, counts in enumerate(daily_patterns):
+        target_date = today - timedelta(days=day_offset)
+        for activity_type, step_count in counts.items():
+            if step_count <= 0:
+                continue
+            existing = (
+                db.query(DailyActivityStep)
+                .filter_by(device_id=device_id, date=target_date, activity_type=activity_type)
+                .one_or_none()
+            )
+            if existing is None:
+                db.add(
+                    DailyActivityStep(
+                        user_id=admin.id,
+                        device_id=device_id,
+                        date=target_date,
+                        activity_type=activity_type,
+                        step_count=step_count,
+                    )
+                )
+                daily_created += 1
+
+    hourly_slots = [
+        (8, "walk", 920),
+        (9, "stairs_up", 180),
+        (12, "walk", 1450),
+        (14, "walk", 1120),
+        (17, "run", 1650),
+        (18, "stairs_up", 140),
+        (19, "walk", 1330),
+    ]
+    hourly_created = 0
+    for day_offset in (0, 1):
+        target_date = today - timedelta(days=day_offset)
+        for hour, activity_type, step_count in hourly_slots:
+            existing_hr = (
+                db.query(HourlyActivityStep)
+                .filter_by(
+                    device_id=device_id,
+                    date=target_date,
+                    hour=hour,
+                    activity_type=activity_type,
+                )
+                .one_or_none()
+            )
+            if existing_hr is None:
+                db.add(
+                    HourlyActivityStep(
+                        user_id=admin.id,
+                        device_id=device_id,
+                        date=target_date,
+                        hour=hour,
+                        activity_type=activity_type,
+                        step_count=step_count,
+                    )
+                )
+                hourly_created += 1
+
+    if daily_created or hourly_created:
+        logger.info(
+            "Seeded %d daily step rows and %d hourly step rows",
+            daily_created,
+            hourly_created,
+        )
+
+
 def _seed_dynamodb_telemetry(
     sessions: list[StudioSession],
     settings_obj: Settings = settings,
@@ -341,9 +620,13 @@ def seed_all(
         Tuple of (studio_sessions_count, dynamodb_readings_written).
     """
     users_by_email = _seed_users(db)
+    admin = users_by_email["serckdavid@gmail.com"]
     _seed_devices(db, users_by_email)
     _seed_activity_events(db)
     sessions = _seed_studio_sessions(db, users_by_email)
+    contacts = _seed_alert_contacts(db, admin)
+    _seed_fall_alerts(db, admin, contacts)
+    _seed_steps_history(db, admin)
     db.commit()
 
     readings_written = _seed_dynamodb_telemetry(

@@ -9,9 +9,14 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.db.models import (
     ActivityEvent,
+    AlertContact,
     Base,
+    DailyActivityStep,
     Device,
     DeviceOwnership,
+    FallAlert,
+    FallAlertNotification,
+    HourlyActivityStep,
     StudioSession,
     User,
     UserRole,
@@ -60,6 +65,11 @@ def test_seed_all_populates_postgres_and_dynamodb_idempotently() -> None:
     assert db.query(DeviceOwnership).count() == len(SEED_DEVICES)
     assert db.query(ActivityEvent).count() == 5
     assert db.query(StudioSession).count() == len(SEED_STUDIO_SESSIONS)
+    assert db.query(AlertContact).count() == 3
+    assert db.query(FallAlert).count() == 4
+    assert db.query(FallAlertNotification).count() == 5
+    assert db.query(DailyActivityStep).count() == 33
+    assert db.query(HourlyActivityStep).count() == 14
     assert mock_batch.put_item.call_count == readings_1 + readings_2
 
 
