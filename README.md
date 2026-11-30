@@ -115,11 +115,16 @@ The health endpoint `GET /api/v1/health` verifies database connectivity and retu
 
 ## Local Docker Stack
 
+From the ecosystem root (`healthkicks-ecosystem/`):
+
 ```powershell
-docker compose up --build
+pnpm dev:full
+# or manually:
+docker compose up -d --wait
+docker compose exec -T backend python -m scripts.seed_dev_data
 ```
 
-Runs a local PostgreSQL 16 instance, applies Alembic migrations, and launches the FastAPI application.
+Runs PostgreSQL 16, LocalStack (DynamoDB, S3, IoT, STS, IAM), Mosquitto, and Mailpit (`http://localhost:8025`), applies Alembic migrations, launches FastAPI, and idempotently seeds users, devices, activity events, Studio sessions, and DynamoDB IMU telemetry.
 
 ---
 
@@ -145,6 +150,7 @@ Key environment variables:
 - `AWS_REGION`: AWS target region (default: `eu-west-1`).
 - `AWS_IOT_ENDPOINT`: AWS IoT Core REST endpoint for publishing commands.
 - `DYNAMODB_TELEMETRY_TABLE`: DynamoDB table name (default: `healthkicks_telemetry`).
+- `DYNAMODB_ENDPOINT_URL` / `STS_ENDPOINT_URL`: Optional custom endpoint URLs (e.g. `http://localstack:4566` for LocalStack).
 - `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`: SMTP credentials for emergency email alerts.
 - `FALL_ALERT_ACK_SECRET`: Secret key used for signing acknowledgment HMAC tokens.
 - `FALL_ALERT_ACK_TOKEN_TTL_SEC`: Token validity duration (default: `7200` seconds / 2 hours).
