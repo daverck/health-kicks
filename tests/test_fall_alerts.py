@@ -1682,3 +1682,23 @@ def test_fall_alerts_invalid_cursor_400(client: TestClient, db_session: Session)
     assert res.status_code == 400
     assert "Invalid pagination cursor format" in res.json()["detail"]
 
+
+def test_fall_alert_ack_endpoints_are_rate_limited(client: TestClient) -> None:
+    """Public ACK info and confirm endpoints enforce per-IP rate limits with Retry-After."""
+    for _ in range(30):
+        res_info = client.get("/api/v1/fall-alerts/ack/info?token=invalid")
+        assert res_info.status_code == 400
+
+    res_info_blocked = client.get("/api/v1/fall-alerts/ack/info?token=invalid")
+    assert res_info_blocked.status_code == 429
+    assert "Retry-After" in res_info_blocked.headers
+
+    for _ in range(15):
+        res_ack = client.post("/api/v1/fall-alerts/ack", json={"token": "invalid"})
+        assert res_ack.status_code == 400
+
+    res_ack_blocked = client.post("/api/v1/fall-alerts/ack", json={"token": "invalid"})
+    assert res_ack_blocked.status_code == 429
+    assert "Retry-After" in res_ack_blocked.headers
+
+

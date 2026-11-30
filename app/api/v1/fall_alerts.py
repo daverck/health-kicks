@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.api.deps import CurrentUser
-from app.core.rate_limit import rate_limiter
+from app.core.rate_limit import rate_limit, rate_limiter
 from app.db.database import get_db
 from app.db.models import FallAlert, User, UserRole
 from app.schemas.audit import AuditAction, AuditResource
@@ -167,6 +167,7 @@ def create_fall_alerts_router(
     @router.get(
         "/fall-alerts/ack/info",
         response_model=FallAlertAckInfoResponse,
+        dependencies=[Depends(rate_limit("fall_alert_ack_info", max_requests=30, window_seconds=60.0))],
     )
     def get_fall_alert_ack_info(
         token: str = Query(default=""),
@@ -186,6 +187,7 @@ def create_fall_alerts_router(
     @router.post(
         "/fall-alerts/ack",
         response_model=FallAlertAckResultResponse,
+        dependencies=[Depends(rate_limit("fall_alert_ack_confirm", max_requests=15, window_seconds=60.0))],
     )
     def confirm_fall_alert_ack(
         payload: FallAlertAckPayload,
