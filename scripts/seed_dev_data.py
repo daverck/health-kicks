@@ -87,7 +87,7 @@ SEED_STUDIO_SESSIONS: list[dict[str, Any]] = [
         "device_id": "hk-device-0001",
         "owner_email": "serckdavid@gmail.com",
         "label": "walk",
-        "sample_count": 20,
+        "sample_count": 100,
         "duration_sec": 5.0,
         "is_validated": True,
         "is_hitl": False,
@@ -98,7 +98,7 @@ SEED_STUDIO_SESSIONS: list[dict[str, Any]] = [
         "device_id": "hk-device-0001",
         "owner_email": "serckdavid@gmail.com",
         "label": "fall_forward",
-        "sample_count": 20,
+        "sample_count": 80,
         "duration_sec": 4.0,
         "is_validated": False,
         "is_hitl": True,
@@ -109,7 +109,7 @@ SEED_STUDIO_SESSIONS: list[dict[str, Any]] = [
         "device_id": "hk-device-0002",
         "owner_email": "serckdavid@gmail.com",
         "label": "run",
-        "sample_count": 20,
+        "sample_count": 200,
         "duration_sec": 10.0,
         "is_validated": True,
         "is_hitl": False,
@@ -120,7 +120,7 @@ SEED_STUDIO_SESSIONS: list[dict[str, Any]] = [
         "device_id": "HK-SHOE-001",
         "owner_email": "alex.martin@healthkicks.eu",
         "label": "stairs_up",
-        "sample_count": 20,
+        "sample_count": 150,
         "duration_sec": 7.5,
         "is_validated": True,
         "is_hitl": True,
@@ -131,7 +131,7 @@ SEED_STUDIO_SESSIONS: list[dict[str, Any]] = [
         "device_id": "hk-device-0002",
         "owner_email": "serckdavid@gmail.com",
         "label": "idle",
-        "sample_count": 20,
+        "sample_count": 100,
         "duration_sec": 5.0,
         "is_validated": False,
         "is_hitl": False,
@@ -142,7 +142,7 @@ SEED_STUDIO_SESSIONS: list[dict[str, Any]] = [
         "device_id": "hk-device-0001",
         "owner_email": "serckdavid@gmail.com",
         "label": "jump",
-        "sample_count": 20,
+        "sample_count": 60,
         "duration_sec": 3.0,
         "is_validated": True,
         "is_hitl": False,
@@ -153,7 +153,7 @@ SEED_STUDIO_SESSIONS: list[dict[str, Any]] = [
         "device_id": "HK-SHOE-001",
         "owner_email": "alex.martin@healthkicks.eu",
         "label": "fall_backward",
-        "sample_count": 20,
+        "sample_count": 90,
         "duration_sec": 4.5,
         "is_validated": True,
         "is_hitl": True,
@@ -164,7 +164,7 @@ SEED_STUDIO_SESSIONS: list[dict[str, Any]] = [
         "device_id": "hk-device-0001",
         "owner_email": "serckdavid@gmail.com",
         "label": "squats",
-        "sample_count": 20,
+        "sample_count": 240,
         "duration_sec": 12.0,
         "is_validated": False,
         "is_hitl": False,
@@ -284,6 +284,8 @@ def _seed_studio_sessions(db: Session, users_by_email: dict[str, User]) -> list[
             )
             db.add(session_obj)
             logger.info("Created studio session %s (%s)", sess_uuid, spec["label"])
+        elif session_obj.sample_count != spec["sample_count"]:
+            session_obj.sample_count = spec["sample_count"]
         seeded.append(session_obj)
     return seeded
 
