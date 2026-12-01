@@ -1,6 +1,17 @@
 """Pytest configuration for local and AWS integration test execution."""
 
+import os
+
 import pytest
+
+# Isolate test execution from local developer .env files and shell overrides
+# BEFORE any test module imports app.core.config or app.main.
+os.environ.setdefault("HEALTHKICKS_DISABLE_DOTENV", "1")
+os.environ["HEALTHKICKS_ENVIRONMENT"] = "development"
+os.environ.pop("HEALTHKICKS_PUBLIC_ORIGINS", None)
+os.environ.pop("SENTRY_DSN", None)
+os.environ.pop("HEALTHKICKS_SENTRY_DSN", None)
+os.environ["MIGRATE_ON_START"] = "false"
 
 
 @pytest.fixture(autouse=True)

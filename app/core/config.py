@@ -9,7 +9,8 @@ from typing import Any
 import yaml
 from dotenv import load_dotenv
 
-load_dotenv()
+if os.getenv("HEALTHKICKS_DISABLE_DOTENV", "").lower() not in {"1", "true", "yes"}:
+    load_dotenv()
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config.yaml"
 
