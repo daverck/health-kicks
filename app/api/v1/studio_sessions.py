@@ -17,10 +17,10 @@ from app.schemas.studio import (
     StudioSessionUpdatePayload,
 )
 from app.schemas.telemetry import StudioSessionReadingsResponse
+from app.services.studio_analytics_service import query_studio_authors
 from app.services.studio_service import (
     delete_studio_session,
     get_authorized_session,
-    query_studio_authors,
     query_studio_sessions,
     to_session_summary,
     trim_studio_session,

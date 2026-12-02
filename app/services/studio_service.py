@@ -1,4 +1,4 @@
-"""Studio session management, authorization, and statistics computation service."""
+"""Studio session CRUD, authorization, and cursor pagination service."""
 
 import base64
 import logging
@@ -7,31 +7,44 @@ from uuid import UUID
 
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import HTTPException, status
-from sqlalchemy import and_, case, func, or_
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.edge_ai import EDGE_AI_LABELS
 from app.core.pseudonymization import get_subject_pseudonym
-from app.db.models import MLModel, StudioSession, User, UserRole
+from app.db.models import StudioSession, User, UserRole
 from app.schemas.studio import (
     PaginatedSessionsResponse,
-    StudioAuthorSummary,
     StudioSessionSummary,
     StudioSessionTrimPayload,
     StudioSessionUpdatePayload,
 )
-from app.schemas.telemetry import (
-    MLModelDetailResponse,
-    MLModelSummaryResponse,
-    StudioClassDailyCount,
-    StudioClassDetailStatsResponse,
-    StudioClassDurationStats,
-    StudioClassesSummaryResponse,
-    StudioClassMlMetrics,
-    StudioClassSummaryItem,
-    StudioDatasetStatsResponse,
+from app.services.ml_model_registry_service import get_model_detail, query_models_history
+from app.services.studio_analytics_service import (
+    compute_class_detail_stats,
+    compute_classes_summary,
+    compute_studio_stats,
+    query_studio_authors,
 )
 from app.services.telemetry_service import TelemetryService, compute_session_epoch_bounds
+
+__all__ = [
+    "compute_class_detail_stats",
+    "compute_classes_summary",
+    "compute_studio_stats",
+    "decode_cursor",
+    "delete_studio_session",
+    "encode_cursor",
+    "get_authorized_session",
+    "get_model_detail",
+    "parse_session_uuid",
+    "query_models_history",
+    "query_studio_authors",
+    "query_studio_sessions",
+    "to_session_summary",
+    "trim_studio_session",
+    "update_studio_session",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -306,378 +319,6 @@ def to_session_summary(
     )
 
 
-def compute_studio_stats(
-    db: Session,
-    user: User,
-    device_id: str | None = None,
-) -> StudioDatasetStatsResponse:
-    """Compute studio dataset metrics from PostgreSQL (Aurora).
-
-    - Non-admins only see aggregate stats for their own sessions.
-    - Admins see global aggregates or device aggregates across all users.
-    """
-    query = db.query(StudioSession)
-
-    if not user.is_admin:
-        query = query.filter(StudioSession.user_id == user.id)
-
-    if device_id is not None:
-        query = query.filter(StudioSession.device_id == device_id)
-
-    label_rows = (
-        query.with_entities(
-            StudioSession.label,
-            func.count(StudioSession.uuid).label("total"),
-            func.coalesce(
-                func.sum(case((StudioSession.is_validated.is_(True), 1), else_=0)), 0
-            ).label("validated"),
-            func.coalesce(
-                func.sum(case((StudioSession.is_validated.is_(False), 1), else_=0)), 0
-            ).label("pending"),
-            func.coalesce(func.sum(StudioSession.duration_sec), 0.0).label("duration_sum"),
-            func.coalesce(func.sum(StudioSession.sample_count), 0).label("sample_sum"),
-        )
-        .group_by(StudioSession.label)
-        .all()
-    )
-    total_sessions = sum(int(tot) for _lbl, tot, _val, _pend, _dur, _smp in label_rows)
-    total_duration = sum(float(dur or 0.0) for _lbl, _tot, _val, _pend, dur, _smp in label_rows)
-    total_samples = sum(int(smp or 0) for _lbl, _tot, _val, _pend, _dur, smp in label_rows)
-
-    by_label = {str(lbl): int(total) for lbl, total, _val, _pend, _dur, _smp in label_rows}
-    by_label_validated = {str(lbl): int(val) for lbl, _tot, val, _pend, _dur, _smp in label_rows}
-    by_label_pending = {str(lbl): int(pend) for lbl, _tot, _val, pend, _dur, _smp in label_rows}
-
-    return StudioDatasetStatsResponse(
-        device_id=device_id,
-        total_sessions=total_sessions,
-        total_duration_sec=round(float(total_duration), 2),
-        total_samples=int(total_samples),
-        by_label=by_label,
-        by_label_validated=by_label_validated,
-        by_label_pending=by_label_pending,
-    )
-
-
-def compute_class_detail_stats(
-    db: Session,
-    user: User,
-    label: str,
-) -> StudioClassDetailStatsResponse:
-    clean_label = str(label).strip()
-    query = db.query(
-        StudioSession.label,
-        StudioSession.is_validated,
-        StudioSession.duration_sec,
-        StudioSession.created_at,
-    ).filter(StudioSession.label == clean_label)
-
-    if not user.is_admin:
-        query = query.filter(StudioSession.user_id == user.id)
-
-    sessions = query.order_by(StudioSession.created_at.asc()).all()
-
-    total_sessions = len(sessions)
-    validated_sessions = sum(1 for s in sessions if bool(s.is_validated))
-    pending_sessions = total_sessions - validated_sessions
-
-    durations = [
-        float(s.duration_sec) for s in sessions if s.duration_sec is not None and s.duration_sec > 0
-    ]
-    if durations:
-        import numpy as np
-
-        median_sec = float(np.median(durations))
-        mean_sec = float(np.mean(durations))
-        std_sec = float(np.std(durations))
-        min_sec = float(np.min(durations))
-        max_sec = float(np.max(durations))
-    else:
-        median_sec = mean_sec = std_sec = min_sec = max_sec = 0.0
-
-    duration_metrics = StudioClassDurationStats(
-        median_sec=round(median_sec, 2),
-        mean_sec=round(mean_sec, 2),
-        std_sec=round(std_sec, 2),
-        min_sec=round(min_sec, 2),
-        max_sec=round(max_sec, 2),
-    )
-
-    daily_map: dict[str, dict[str, int]] = {}
-    for s in sessions:
-        if s.created_at:
-            d_str = s.created_at.strftime("%Y-%m-%d")
-        else:
-            d_str = "unknown"
-        if d_str not in daily_map:
-            daily_map[d_str] = {"total": 0, "validated": 0, "pending": 0}
-        daily_map[d_str]["total"] += 1
-        if bool(s.is_validated):
-            daily_map[d_str]["validated"] += 1
-        else:
-            daily_map[d_str]["pending"] += 1
-
-    daily_counts = [
-        StudioClassDailyCount(
-            date=d_key,
-            count=d_val["total"],
-            validated_count=d_val["validated"],
-            pending_count=d_val["pending"],
-        )
-        for d_key, d_val in sorted(daily_map.items())
-    ]
-
-    ml_metrics = StudioClassMlMetrics()
-    try:
-        from app.core.model_metrics import load_champion_model_metrics
-
-        metrics_pkg = load_champion_model_metrics()
-        class_metrics = metrics_pkg.get("class_metrics", {})
-        if clean_label in class_metrics:
-            cm = class_metrics[clean_label]
-            ml_metrics = StudioClassMlMetrics(
-                precision=round(float(cm.get("precision", 0.0)), 4),
-                recall=round(float(cm.get("recall", 0.0)), 4),
-                f1_score=round(float(cm.get("f1_score", 0.0)), 4),
-                support_windows=int(cm.get("support_windows", 0)),
-            )
-    except Exception:
-        pass
-
-    sorted_days = [d.date for d in daily_counts if d.date != "unknown"]
-    first_session_date = sorted_days[0] if sorted_days else None
-    latest_session_date = sorted_days[-1] if sorted_days else None
-
-    return StudioClassDetailStatsResponse(
-        label=clean_label,
-        total_sessions=total_sessions,
-        validated_sessions=validated_sessions,
-        pending_sessions=pending_sessions,
-        first_session_date=first_session_date,
-        latest_session_date=latest_session_date,
-        duration_metrics=duration_metrics,
-        ml_metrics=ml_metrics,
-        daily_counts=daily_counts,
-    )
-
-
-def compute_classes_summary(
-    db: Session,
-    user: User,
-) -> StudioClassesSummaryResponse:
-    from typing import Any
-
-    import numpy as np
-
-    from app.core.edge_ai import edge_ai_labels_sorted
-
-    query = db.query(
-        StudioSession.label,
-        StudioSession.is_validated,
-        StudioSession.duration_sec,
-        StudioSession.created_at,
-    )
-    if not user.is_admin:
-        query = query.filter(StudioSession.user_id == user.id)
-
-    sessions = query.order_by(StudioSession.created_at.asc()).all()
-
-    class_metrics_map: dict[str, dict[str, Any]] = {}
-    macro_metrics = {"precision": 0.0, "recall": 0.0, "f1": 0.0}
-    confusion_matrix_obj = None
-    try:
-        from app.core.model_metrics import load_champion_model_metrics
-        from app.schemas.telemetry import StudioConfusionMatrix
-
-        metrics_dict = load_champion_model_metrics()
-        class_metrics_map = metrics_dict.get("class_metrics", {})
-        macro_metrics["precision"] = float(
-            metrics_dict.get("precision_macro", metrics_dict.get("macro_precision", 0.0))
-        )
-        macro_metrics["recall"] = float(
-            metrics_dict.get("recall_macro", metrics_dict.get("macro_recall", 0.0))
-        )
-        macro_metrics["f1"] = float(metrics_dict.get("f1_macro", metrics_dict.get("macro_f1", 0.0)))
-        raw_cm = metrics_dict.get("confusion_matrix")
-        if raw_cm and isinstance(raw_cm, dict) and "labels" in raw_cm and "matrix" in raw_cm:
-            confusion_matrix_obj = StudioConfusionMatrix(
-                labels=[str(lbl) for lbl in raw_cm["labels"]],
-                matrix=[[float(cell) for cell in row] for row in raw_cm["matrix"]],
-            )
-    except Exception:
-        pass
-
-    sessions_by_label: dict[str, list[Any]] = {}
-    daily_map: dict[str, dict[str, int]] = {}
-    for s in sessions:
-        lbl = (s.label or "unknown").strip()
-        if lbl not in sessions_by_label:
-            sessions_by_label[lbl] = []
-        sessions_by_label[lbl].append(s)
-
-        d_str = s.created_at.strftime("%Y-%m-%d") if s.created_at else "unknown"
-        if d_str not in daily_map:
-            daily_map[d_str] = {"total": 0, "validated": 0, "pending": 0}
-        daily_map[d_str]["total"] += 1
-        if bool(s.is_validated):
-            daily_map[d_str]["validated"] += 1
-        else:
-            daily_map[d_str]["pending"] += 1
-
-    daily_counts = [
-        StudioClassDailyCount(
-            date=d_key,
-            count=d_val["total"],
-            validated_count=d_val["validated"],
-            pending_count=d_val["pending"],
-        )
-        for d_key, d_val in sorted(daily_map.items())
-    ]
-
-    all_labels = (
-        set(edge_ai_labels_sorted()) | set(sessions_by_label.keys()) | set(class_metrics_map.keys())
-    )
-    sorted_labels = sorted(all_labels)
-
-    items: list[StudioClassSummaryItem] = []
-    total_duration_sec = 0.0
-    total_sessions_count = len(sessions)
-    validated_sessions_count = sum(1 for s in sessions if bool(s.is_validated))
-    pending_sessions_count = total_sessions_count - validated_sessions_count
-
-    for lbl in sorted_labels:
-        sess_list = sessions_by_label.get(lbl, [])
-        c_total = len(sess_list)
-        c_validated = sum(1 for s in sess_list if bool(s.is_validated))
-        c_pending = c_total - c_validated
-
-        c_durations = [
-            float(s.duration_sec)
-            for s in sess_list
-            if s.duration_sec is not None and s.duration_sec > 0
-        ]
-        c_tot_dur = round(sum(c_durations), 2)
-        total_duration_sec += c_tot_dur
-        c_median_dur = round(float(np.median(c_durations)), 2) if c_durations else 0.0
-
-        first_date: str | None = None
-        latest_date: str | None = None
-        dates = [s.created_at.strftime("%Y-%m-%d") for s in sess_list if s.created_at]
-        if dates:
-            s_dates = sorted(dates)
-            first_date = s_dates[0]
-            latest_date = s_dates[-1]
-
-        cm = class_metrics_map.get(lbl, {})
-        precision = round(float(cm.get("precision", 0.0)), 4)
-        recall = round(float(cm.get("recall", 0.0)), 4)
-        f1_score = round(float(cm.get("f1_score", 0.0)), 4)
-        support_windows = int(cm.get("support_windows", 0))
-
-        items.append(
-            StudioClassSummaryItem(
-                label=lbl,
-                total_sessions=c_total,
-                validated_sessions=c_validated,
-                pending_sessions=c_pending,
-                total_duration_sec=c_tot_dur,
-                median_duration_sec=c_median_dur,
-                first_session_date=first_date,
-                latest_session_date=latest_date,
-                precision=precision,
-                recall=recall,
-                f1_score=f1_score,
-                support_windows=support_windows,
-            )
-        )
-
-    return StudioClassesSummaryResponse(
-        total_classes=len(items),
-        total_sessions=total_sessions_count,
-        validated_sessions=validated_sessions_count,
-        pending_sessions=pending_sessions_count,
-        total_duration_sec=round(total_duration_sec, 2),
-        macro_precision=round(macro_metrics["precision"], 4),
-        macro_recall=round(macro_metrics["recall"], 4),
-        macro_f1=round(macro_metrics["f1"], 4),
-        daily_counts=daily_counts,
-        classes=items,
-        confusion_matrix=confusion_matrix_obj,
-    )
-
-
-def query_studio_authors(db: Session, user: User) -> list[StudioAuthorSummary]:
-    """List authors who have recorded studio sessions with GDPR pseudonymization for third-party authors."""
-    if user.role == UserRole.admin:
-        users = (
-            db.query(User.id, User.email, User.name, User.uuid, User.pseudonym)
-            .join(StudioSession, StudioSession.user_id == User.id)
-            .distinct()
-            .order_by(User.id)
-            .all()
-        )
-        authors: list[StudioAuthorSummary] = []
-        for u in users:
-            is_own = u.id == user.id
-            pseudo = u.pseudonym or get_subject_pseudonym(str(u.uuid) if u.uuid else u.id)
-            if is_own:
-                authors.append(
-                    StudioAuthorSummary(
-                        author_uuid=u.uuid,
-                        author_pseudonym=pseudo,
-                        email=u.email,
-                        name=u.name,
-                        subject_pseudonym=pseudo,
-                        is_pseudonymized=False,
-                    )
-                )
-            else:
-                authors.append(
-                    StudioAuthorSummary(
-                        author_uuid=u.uuid,
-                        author_pseudonym=pseudo,
-                        email=f"{pseudo.lower()}@pseudonym.healthkicks.local",
-                        name=f"Patient {pseudo}",
-                        subject_pseudonym=pseudo,
-                        is_pseudonymized=True,
-                    )
-                )
-        # Include distinct anonymized cohorts where user_id is None
-        anon_sessions = (
-            db.query(StudioSession.author_uuid)
-            .filter(StudioSession.user_id.is_(None), StudioSession.author_uuid.isnot(None))
-            .distinct()
-            .all()
-        )
-        for (a_uuid,) in anon_sessions:
-            if a_uuid:
-                short_cohort = str(a_uuid)[:8].upper()
-                authors.append(
-                    StudioAuthorSummary(
-                        author_uuid=a_uuid,
-                        author_pseudonym=f"SUBJ-{short_cohort}",
-                        email=f"subj-{short_cohort.lower()}@pseudonym.healthkicks.local",
-                        name=f"Contributeur #{short_cohort}",
-                        subject_pseudonym=f"SUBJ-{short_cohort}",
-                        is_pseudonymized=True,
-                    )
-                )
-
-        return authors
-
-    own_pseudo = user.pseudonym or get_subject_pseudonym(str(user.uuid) if user.uuid else user.id)
-    return [
-        StudioAuthorSummary(
-            author_uuid=user.uuid,
-            author_pseudonym=own_pseudo,
-            email=user.email,
-            name=user.name,
-            subject_pseudonym=own_pseudo,
-            is_pseudonymized=False,
-        )
-    ]
-
-
 def trim_studio_session(
     db: Session,
     session: StudioSession,
@@ -798,128 +439,3 @@ def delete_studio_session(
 
     db.delete(session)
     db.commit()
-
-
-def query_models_history(db: Session) -> list[MLModelSummaryResponse]:
-    """Retrieves all registered ML models ordered from newest to oldest."""
-    models = db.query(MLModel).order_by(MLModel.created_at.desc()).all()
-    if models:
-        result: list[MLModelSummaryResponse] = []
-        for m in models:
-            metrics = m.metrics or {}
-            ds = m.dataset_summary or {}
-            result.append(
-                MLModelSummaryResponse(
-                    version=m.version,
-                    model_name=m.model_name,
-                    created_at=m.created_at,
-                    is_active=m.is_active,
-                    git_commit=m.git_commit,
-                    f1_macro=round(float(metrics.get("f1_macro", 0.0)), 4),
-                    accuracy=round(float(metrics.get("accuracy", 0.0)), 4),
-                    precision_macro=round(float(metrics.get("precision_macro", 0.0)), 4),
-                    recall_macro=round(float(metrics.get("recall_macro", 0.0)), 4),
-                    total_sessions=int(ds.get("total_sessions", 0)),
-                    total_windows=int(ds.get("total_windows", 0)),
-                )
-            )
-        return result
-
-    # Fallback to committed model_metrics.json if database has no records
-    try:
-        import json
-        from pathlib import Path
-
-        json_path = Path(__file__).resolve().parent.parent / "core" / "model_metrics.json"
-        if json_path.exists():
-            data = json.loads(json_path.read_text(encoding="utf-8"))
-            metrics = data.get("metrics", {})
-            trained_at_str = data.get("trained_at_utc")
-            created_at = (
-                datetime.fromisoformat(trained_at_str) if trained_at_str else datetime.now()
-            )
-            return [
-                MLModelSummaryResponse(
-                    version=str(data.get("model_version", "v1.0.0")),
-                    model_name=str(data.get("model_name", "RandomForest_Standard")),
-                    created_at=created_at,
-                    is_active=True,
-                    git_commit=data.get("git_commit"),
-                    f1_macro=round(float(metrics.get("f1_macro", 0.0)), 4),
-                    accuracy=round(float(metrics.get("accuracy", 0.0)), 4),
-                    precision_macro=round(float(metrics.get("precision_macro", 0.0)), 4),
-                    recall_macro=round(float(metrics.get("recall_macro", 0.0)), 4),
-                    total_sessions=0,
-                    total_windows=0,
-                )
-            ]
-    except Exception:
-        pass
-
-    return []
-
-
-def get_model_detail(db: Session, version: str) -> MLModelDetailResponse | None:
-    """Retrieves full manifest and evaluation metrics for a specific model version."""
-    query = db.query(MLModel)
-    if version.lower() in ("active", "latest"):
-        model = query.filter(MLModel.is_active == True).first()  # noqa: E712
-        if not model:
-            model = query.order_by(MLModel.created_at.desc()).first()
-    else:
-        norm_version = version if version.startswith("v") else f"v{version}"
-        model = query.filter(MLModel.version == norm_version).first()
-
-    if model:
-        return MLModelDetailResponse(
-            version=model.version,
-            model_name=model.model_name,
-            created_at=model.created_at,
-            is_active=model.is_active,
-            git_commit=model.git_commit,
-            window_size_sec=model.window_size_sec,
-            window_step_sec=model.window_step_sec,
-            selection_criteria=model.selection_criteria or {},
-            dataset_summary=model.dataset_summary or {},
-            metrics=model.metrics or {},
-            c_header_size_bytes=model.c_header_size_bytes,
-            flash_usage_pct=model.flash_usage_pct,
-            ram_usage_pct=model.ram_usage_pct,
-        )
-
-    # Fallback to committed model_metrics.json if matching active/latest or exact version
-    try:
-        import json
-        from pathlib import Path
-
-        json_path = Path(__file__).resolve().parent.parent / "core" / "model_metrics.json"
-        if json_path.exists():
-            data = json.loads(json_path.read_text(encoding="utf-8"))
-            json_version = str(data.get("model_version", "v1.0.0"))
-            if version.lower() in ("active", "latest") or version in (
-                json_version,
-                json_version.lstrip("v"),
-            ):
-                trained_at_str = data.get("trained_at_utc")
-                created_at = (
-                    datetime.fromisoformat(trained_at_str) if trained_at_str else datetime.now()
-                )
-                return MLModelDetailResponse(
-                    version=json_version,
-                    model_name=str(data.get("model_name", "RandomForest_Standard")),
-                    created_at=created_at,
-                    is_active=True,
-                    git_commit=data.get("git_commit"),
-                    window_size_sec=float(data.get("window_size_sec", 3.0)),
-                    window_step_sec=0.5,
-                    selection_criteria={},
-                    dataset_summary={},
-                    metrics=data.get("metrics", {}),
-                    c_header_size_bytes=None,
-                    flash_usage_pct=None,
-                    ram_usage_pct=None,
-                )
-    except Exception:
-        pass
-
-    return None

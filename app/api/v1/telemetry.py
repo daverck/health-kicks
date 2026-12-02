@@ -23,12 +23,11 @@ from app.schemas.telemetry import (
 )
 from app.services.device_service import verify_device_ownership
 from app.services.iot_service import IotCommandService
-from app.services.studio_service import (
+from app.services.ml_model_registry_service import get_model_detail, query_models_history
+from app.services.studio_analytics_service import (
     compute_class_detail_stats,
     compute_classes_summary,
     compute_studio_stats,
-    get_model_detail,
-    query_models_history,
 )
 from app.services.telemetry_service import TelemetryService
 
