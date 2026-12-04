@@ -1,7 +1,5 @@
 """Tests for Google SSO auth service, security dependencies and protected routes."""
 
-import dataclasses
-
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -33,7 +31,7 @@ def mock_google_settings(monkeypatch):
         import app.services.google_auth_service
 
         current = app.core.config.settings
-        new_settings = dataclasses.replace(current, **overrides)
+        new_settings = current.model_copy(update=overrides)
         monkeypatch.setattr(app.core.config, "settings", new_settings)
         monkeypatch.setattr(app.services.google_auth_service, "settings", new_settings)
         monkeypatch.setattr(app.api.v1.auth, "settings", new_settings)

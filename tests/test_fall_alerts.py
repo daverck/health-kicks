@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import smtplib
 import uuid
@@ -1173,7 +1172,7 @@ def test_public_ack_get_is_side_effect_free_and_post_acknowledges(
     )
     expired_token = serializer.dumps({"a": alert.id, "n": notif.id})
     # Verify max_age enforcement by setting fall_alert_ack_token_ttl_sec to -1
-    expired_cfg = dataclasses.replace(test_settings, fall_alert_ack_token_ttl_sec=-1)
+    expired_cfg = test_settings.model_copy(update={"fall_alert_ack_token_ttl_sec": -1})
     app.dependency_overrides[get_settings] = lambda: expired_cfg
     import app.services.fall_alert_service as fas
 

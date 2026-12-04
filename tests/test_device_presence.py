@@ -1,6 +1,5 @@
 """Tests for /api/v1/internal/device-presence endpoint."""
 
-import dataclasses
 from datetime import UTC, datetime
 
 import pytest
@@ -31,7 +30,7 @@ def db_session():
 
 @pytest.fixture()
 def client(db_session, monkeypatch):
-    patched_settings = dataclasses.replace(config_module.settings, ingest_token=INGEST_TOKEN)
+    patched_settings = config_module.settings.model_copy(update={"ingest_token": INGEST_TOKEN})
     app.dependency_overrides[config_module.get_settings] = lambda: patched_settings
 
     def override_get_db():

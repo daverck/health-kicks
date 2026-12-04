@@ -1,6 +1,5 @@
 """Tests for Microsoft Entra ID (Azure AD) SSO service and API endpoints."""
 
-import dataclasses
 from unittest.mock import MagicMock, patch
 
 import jwt
@@ -39,7 +38,7 @@ def mock_azure_settings(monkeypatch):
         import app.services.azure_auth_service
 
         current = app.core.config.settings
-        new_settings = dataclasses.replace(current, **overrides)
+        new_settings = current.model_copy(update=overrides)
         monkeypatch.setattr(app.core.config, "settings", new_settings)
         monkeypatch.setattr(app.services.azure_auth_service, "settings", new_settings)
         monkeypatch.setattr(app.api.v1.auth, "settings", new_settings)

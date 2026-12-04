@@ -1,6 +1,5 @@
 """Tests for stateless signed OAuth state and mobile deep link redirection."""
 
-import dataclasses
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
@@ -52,7 +51,7 @@ def mock_oauth_settings(monkeypatch):
         "azure_redirect_uri": "https://app.healthkicks.eu/auth/azure/callback",
         "azure_mobile_redirect_uri": "https://api.healthkicks.eu/api/v1/auth/azure/callback",
     }
-    new_settings = dataclasses.replace(current, **overrides)
+    new_settings = current.model_copy(update=overrides)
     monkeypatch.setattr(app.core.config, "settings", new_settings)
     monkeypatch.setattr(app.services.google_auth_service, "settings", new_settings)
     monkeypatch.setattr(app.services.azure_auth_service, "settings", new_settings)

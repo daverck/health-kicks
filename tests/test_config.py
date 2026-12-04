@@ -168,3 +168,39 @@ def test_production_rejects_missing_or_wildcard_cors_origins(tmp_path: Path, mon
     settings = load_settings(tmp_path / "missing.yaml")
     assert settings.public_origins == ["https://app.healthkicks.com", "https://admin.healthkicks.com"]
 
+
+def test_yaml_nested_flat_and_env_precedence(tmp_path: Path, monkeypatch) -> None:
+    cfg_file = tmp_path / "custom.yaml"
+    cfg_file.write_text(
+        "\n".join(
+            [
+                "environment: staging",
+                "pseudonymization_pepper: " + "y" * 32,
+                "aws_iot:",
+                "  endpoint: nested.iot.example.com",
+                "  session_duration: 1800",
+                "aws:",
+                "  telemetry_session_gsi: gsi_from_yaml",
+                "auth:",
+                "  jwt_secret: " + "j" * 32,
+                "logging:",
+                "  level: WARNING",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("LOG_LEVEL", "ERROR")
+    settings = load_settings(cfg_file)
+
+    assert settings.environment == "staging"
+    assert settings.pseudonymization_pepper == "y" * 32
+    assert settings.aws_iot_endpoint == "nested.iot.example.com"
+    assert settings.aws_sts_session_duration == 1800
+    assert settings.dynamodb_telemetry_session_gsi == "gsi_from_yaml"
+    assert settings.jwt_secret == "j" * 32
+    # fall_alert_ack_secret automatically derives from non-default jwt_secret
+    assert settings.fall_alert_ack_secret == "j" * 32
+    # Environment variable takes precedence over YAML
+    assert settings.log_level == "ERROR"
+
