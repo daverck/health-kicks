@@ -85,7 +85,7 @@ def to_fall_alert_summary(alert: FallAlert, current_user: User) -> FallAlertSumm
         user_uuid=user_uuid,
         user_pseudonym=pseudo,
         user_display_name=user_display_name,
-        subject_pseudonym=pseudo,
+        subject_pseudonym=str(pseudo or ""),
         is_pseudonymized=is_pseudo,
         device_id=alert.device_id,
         event_type=alert.event_type,

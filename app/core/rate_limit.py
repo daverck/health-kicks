@@ -105,9 +105,6 @@ class DynamoDbRateLimiter:
             }
             if getattr(self._config, "dynamodb_endpoint_url", None):
                 kwargs["endpoint_url"] = self._config.dynamodb_endpoint_url
-            if getattr(self._config, "aws_access_key_id", None) and getattr(self._config, "aws_secret_access_key", None):
-                kwargs["aws_access_key_id"] = self._config.aws_access_key_id
-                kwargs["aws_secret_access_key"] = self._config.aws_secret_access_key
 
             dynamodb = boto3.resource("dynamodb", **kwargs)
             table = dynamodb.Table(self._config.dynamodb_rate_limits_table)

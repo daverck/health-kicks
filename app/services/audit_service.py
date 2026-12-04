@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, Request, status
-from sqlalchemy import and_, desc, or_
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from app.api.v1.utils import decode_cursor, encode_cursor
@@ -56,6 +56,7 @@ def record_access_log(
     Self-access by patients to their own data is excluded to avoid administrative audit pollution.
     """
     # 1. Resolve patient UUID and pseudonym
+    resolved_pseudonym: str | None
     if isinstance(patient, User):
         patient_uuid = patient.uuid
         resolved_pseudonym = patient.pseudonym
@@ -172,7 +173,7 @@ def query_access_logs(
     else:
         total = query.count()
 
-    query = query.order_by(desc(AccessAuditLog.created_at_utc), desc(AccessAuditLog.id))
+    query = query.order_by(AccessAuditLog.created_at_utc.desc(), AccessAuditLog.id.desc())
 
     if cursor is None and page > 1:
         query = query.offset((page - 1) * page_size)

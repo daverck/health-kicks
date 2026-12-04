@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal, overload
 
 import numpy as np
 import pandas as pd
@@ -59,6 +59,33 @@ def locate_dynamic_event_peak(df: pd.DataFrame) -> int | None:
         return None
 
     return int(np.argmax(metric))
+
+
+@overload
+def build_dataset_from_sessions(
+    sessions_data: list[dict[str, Any]],
+    window_size_sec: float = ...,
+    step_sec: float = ...,
+    min_sessions_per_class: int = ...,
+    max_sessions_per_class: int | None = ...,
+    excluded_labels: set[str] | None = ...,
+    min_date: str | None = ...,
+    return_summary: Literal[False] = ...,
+) -> tuple[pd.DataFrame, np.ndarray]: ...
+
+
+@overload
+def build_dataset_from_sessions(
+    sessions_data: list[dict[str, Any]],
+    window_size_sec: float = ...,
+    step_sec: float = ...,
+    min_sessions_per_class: int = ...,
+    max_sessions_per_class: int | None = ...,
+    excluded_labels: set[str] | None = ...,
+    min_date: str | None = ...,
+    *,
+    return_summary: Literal[True],
+) -> tuple[pd.DataFrame, np.ndarray, dict[str, Any]]: ...
 
 
 def build_dataset_from_sessions(
@@ -142,7 +169,9 @@ def build_dataset_from_sessions(
         valid_sessions = candidate_sessions
 
     for session in valid_sessions:
-        label = session.get("label")
+        label = str(session.get("label") or "")
+        if not label:
+            continue
         readings = session.get("readings", [])
 
         df = pd.DataFrame(readings)

@@ -36,6 +36,8 @@ def save_session_npz(cache_dir: Path, session_dict: dict[str, Any]) -> Path:
         signals[i, 5] = float(r.get("gz", 0.0))
         timestamps[i] = int(r.get("timestamp", 0))
 
+    source_duration_val = session_dict.get("source_duration_sec")
+    source_sample_count_val = session_dict.get("source_sample_count")
     filepath = cache_dir / f"{sess_id}.npz"
     np.savez_compressed(
         filepath,
@@ -47,14 +49,10 @@ def save_session_npz(cache_dir: Path, session_dict: dict[str, Any]) -> Path:
         duration_sec=np.array(float(session_dict.get("duration_sec") or 0.0)),
         sample_count=np.array(int(session_dict.get("sample_count", n))),
         source_duration_sec=np.array(
-            float(session_dict.get("source_duration_sec"))
-            if session_dict.get("source_duration_sec") is not None
-            else np.nan
+            float(source_duration_val) if source_duration_val is not None else np.nan
         ),
         source_sample_count=np.array(
-            int(session_dict.get("source_sample_count"))
-            if session_dict.get("source_sample_count") is not None
-            else -1
+            int(source_sample_count_val) if source_sample_count_val is not None else -1
         ),
     )
     return filepath
@@ -320,8 +318,8 @@ def sync_sessions_cache(
     sessions_to_download = []
     labels_updated = 0
     modified_sessions = 0
-    for sess in db_sessions:
-        sess_id = _get_sess_id(sess)
+    for db_sess in db_sessions:
+        sess_id = _get_sess_id(db_sess)
         if not force_refresh and sess_id in cached_sessions:
             cached_session = cached_sessions[sess_id]
             cached_source_sample_count = cached_session.get("source_sample_count")
@@ -331,14 +329,14 @@ def sync_sessions_cache(
             if cached_source_duration_sec is None:
                 cached_source_duration_sec = cached_session.get("duration_sec", 0.0)
             if (
-                int(cached_source_sample_count or 0) != int(sess.sample_count or 0)
+                int(cached_source_sample_count or 0) != int(db_sess.sample_count or 0)
                 or abs(
                     float(cached_source_duration_sec or 0.0)
-                    - float(sess.duration_sec or 0.0)
+                    - float(db_sess.duration_sec or 0.0)
                 )
                 > 1e-6
             ):
-                sessions_to_download.append(sess)
+                sessions_to_download.append(db_sess)
                 modified_sessions += 1
                 cached_sessions.pop(sess_id)
                 cached_file = cache_dir / f"{sess_id}.npz"
@@ -350,15 +348,15 @@ def sync_sessions_cache(
                         cached_file,
                         del_err,
                     )
-            elif cached_session.get("label") != sess.label:
-                cached_session["label"] = sess.label
+            elif cached_session.get("label") != db_sess.label:
+                cached_session["label"] = db_sess.label
                 try:
                     save_session_npz(cache_dir, cached_session)
                     labels_updated += 1
                 except Exception as write_err:
                     logger.warning("Unable to update .npz label for %s: %s", sess_id, write_err)
         else:
-            sessions_to_download.append(sess)
+            sessions_to_download.append(db_sess)
 
     if not sessions_to_download:
         logger.info("All %d sessions are already present in local cache.", len(cached_sessions))

@@ -217,7 +217,8 @@ def delete_user_account(db: Session, target_user: User) -> None:
 
     # Clean up dependent rows for database engines where FK cascade pragma is not active (e.g. default SQLite)
     bind = db.get_bind()
-    if bind and "sqlite" in str(getattr(bind, "engine", bind).url):
+    bind_url = str(getattr(getattr(bind, "engine", bind), "url", "")) if bind else ""
+    if "sqlite" in bind_url:
         from app.db.models import (
             AlertContact,
             DailyActivityStep,

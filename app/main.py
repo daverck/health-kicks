@@ -58,7 +58,7 @@ from app.services.ingestion_service import prune_processed_messages
 setup_logging()
 
 
-def _sentry_before_send(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
+def _sentry_before_send(event: Any, hint: dict[str, Any]) -> Any:
     """Filter out transient/intentional database connection timeouts when Aurora DB is stopped."""
     if "exc_info" in hint:
         _, exc_value, _ = hint["exc_info"]

@@ -270,6 +270,7 @@ def to_session_summary(
     - If session.user_id is None (account was deleted):
       The author is blinded and attributed to an anonymized contributor cohort (SUBJ-XXXXXXXX).
     """
+    author_name: str | None
     if session.user_id is None:
         short_cohort = str(session.author_uuid)[:8].upper() if session.author_uuid else "ANON"
         author_name = f"Contributeur #{short_cohort}"
